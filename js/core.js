@@ -14,13 +14,12 @@
   // (zwfb.*, the publish page's "latest" entries) resolve to another CMS
   // tenant and would silently switch the app to the placeholder 类型1-4 data.
   var FRONT_HOSTS = ['jvlook.com', 'ifbbgjob.jvlookdp05.cn'];
-  // 2026-11-10: the source again serves /plate1 (短视频, 4) and /plate2
-  // (长视频, 5). It also serves /plate3 AV, /plate4 动漫 and /plate5 短剧合集,
-  // but this frontend intentionally exposes only the four sections below, in
-  // source order; platesFromTabs drops every other path.
+  // The source also serves /plate6 成人天堂, /plate3 AV, /plate4 动漫,
+  // /plate5 短剧合集, /dynamic1 网红专区 and /dynamic2 绅士专区, but this
+  // frontend exposes only the three sections below, in source order;
+  // platesFromTabs drops every other path.
   var SUPPORTED_PLATES = [
     { id: 22, name: '成人视频', path: '/plate7' },
-    { id: 19, name: '成人天堂', path: '/plate6' },
     { id: 4, name: '短视频', path: '/plate1' },
     { id: 5, name: '长视频', path: '/plate2' }
   ];
@@ -205,40 +204,25 @@
       return /^\/plate\d+$/.test(p.path) && SUPPORTED_PATHS.indexOf(p.path) !== -1;
     });
     var ranked = [];
-    [22, 19, 4, 5].forEach(function (id) {
+    [22, 4, 5].forEach(function (id) {
       var found = entries.filter(function (p) { return p.id === id; })[0];
       if (found && ranked.indexOf(found) === -1) ranked.push(found);
     });
     entries.forEach(function (p) { if (ranked.indexOf(p) === -1) ranked.push(p); });
     return ranked;
   }
-  // The anime detail endpoint aliases media to a host whose Cloudflare origin
-  // is currently down (530); the list endpoint serves the same paths on
-  // v.hersav.me. Rewrite only the known-dead host, preserving path and query.
-  // Drop this map when the detail endpoint starts returning a live host.
-  var MEDIA_HOST_ALIASES = { 'st2dc.ybxzk33o1.top': 'v.hersav.me' };
-  function rewriteMediaUrl(url) {
-    if (typeof url !== 'string') return url;
-    var m = /^(https?:\/\/)([^\/?#]+)([\s\S]*)$/.exec(url);
-    if (!m) return url;
-    var alias = MEDIA_HOST_ALIASES[m[2].toLowerCase()];
-    if (!alias) return url;
-    // Only the anime media/cover paths are known to exist on the live host.
-    if (m[3].indexOf('/dm/') !== 0 && m[3].indexOf('/images/dm/') !== 0) return url;
-    return m[1] + alias + m[3];
-  }
-  // Playback is fixed to a single source, in quality order: the source's 高清
-  // MP4, then the station-cached HLS, then the global HLS. The player never
-  // retries another line, so a failed line surfaces instead of switching.
-  function pickVideoLine(vd) {
-    if (!vd) return null;
-    var three = typeof vd.videoUrlThree === 'string' ? vd.videoUrlThree.trim() : '';
-    var two = typeof vd.videoUrlTwo === 'string' ? vd.videoUrlTwo.trim() : '';
-    var one = typeof vd.videoUrlOne === 'string' ? vd.videoUrlOne.trim() : '';
-    if (three) return { url: rewriteMediaUrl(three), name: '高清线路', field: 'videoUrlThree' };
-    if (two) return { url: rewriteMediaUrl(two), name: '优化线路', field: 'videoUrlTwo' };
-    if (one) return { url: rewriteMediaUrl(one), name: '线路1', field: 'videoUrlOne' };
-    return null;
+  // Playback starts with the highest-quality source and falls back down the
+  // list: the source's 高清 MP4, then the station-cached HLS, then the global
+  // HLS. Identical URLs are collapsed so a fallback never retries the same one.
+  function videoLines(vd) {
+    if (!vd) return [];
+    var fields = ['videoUrlThree', 'videoUrlTwo', 'videoUrlOne'];
+    var lines = [];
+    for (var i = 0; i < fields.length; i++) {
+      var url = typeof vd[fields[i]] === 'string' ? vd[fields[i]].trim() : '';
+      if (url && lines.indexOf(url) === -1) lines.push(url);
+    }
+    return lines;
   }
   function levelSide(level) {
     if (!level) return 0;
@@ -257,10 +241,6 @@
       if (side > bestSide || (side === bestSide && (Number(levels[i].bitrate) || 0) > (Number(levels[best].bitrate) || 0))) best = i;
     }
     return best;
-  }
-  function levelQuality(level) {
-    var side = levelSide(level);
-    return side ? side + 'p' : '';
   }
   function parseDetailRoute(hash) {
     if (!/^#\/detail\?/.test(hash || '')) return null;
@@ -429,6 +409,14 @@
       'url': hostOverride || hostHeader()
     };
   }
+  // Set when a host rotation has not yet been proven by a working response.
+  var _pendingRotation = null;
+  function revertUnconfirmedRotation() {
+    if (!_pendingRotation || runtime.apiBase === _pendingRotation.from) return;
+    runtime.apiBase = _pendingRotation.from;
+    _pendingRotation = null;
+    saveConfig();
+  }
   async function apiGet(path, params, recovery) {
     recovery = recovery || { login: false, host: false, api: false };
     var g = getGuid();
@@ -442,11 +430,22 @@
     } catch (e) {
       if (!recovery.api) {
         recovery.api = true;
-        if (await rotateApiBase()) return apiGet(path, params, recovery);
+        if (await rotateApiBase()) {
+          try {
+            return await apiGet(path, params, recovery);
+          } catch (retryError) {
+            // The backup answered the health probe but failed the same query, so
+            // the fault is endpoint-level. Undo the rotation rather than pinning
+            // every later request to the backup for the whole config TTL.
+            if (retryError && retryError.status >= 500) revertUnconfirmedRotation();
+            throw retryError;
+          }
+        }
       }
       throw e;
     }
     var j = await resp.json();
+    _pendingRotation = null;
     if (j.returnValue !== 1) {
       if ((j.returnValue === 998 || j.returnValue === 1000) && !recovery.login) {
         recovery.login = true;
@@ -554,10 +553,15 @@
         var j = await resp.json();
         if (j.returnValue !== 1) return { ok: false, rv: j.returnValue };
         var data = await parseReturn(j);
-        var pages = (data && data.publishPage) || [];
-        for (var i = 0; i < pages.length; i++) {
-          if (pages[i] && pages[i].publishName && pages[i].publishUrl && pages[i].publishName.indexOf('防走丢') !== -1) {
-            runtime.publishPage = String(pages[i].publishUrl).replace(/\/$/, '') + '/';
+        // Only a nested tenant may redefine the publication page. The flat
+        // placeholder tenant also answers rv 1, but its 防走丢 entry points at
+        // an unrelated site, which would then be loaded as js/aes.js.
+        if (tabPlateEntries(data).length) {
+          var pages = (data && data.publishPage) || [];
+          for (var i = 0; i < pages.length; i++) {
+            if (pages[i] && pages[i].publishName && pages[i].publishUrl && pages[i].publishName.indexOf('防走丢') !== -1) {
+              runtime.publishPage = String(pages[i].publishUrl).replace(/\/$/, '') + '/';
+            }
           }
         }
         return { ok: true, data: data };
@@ -762,6 +766,7 @@
     for (var i = 0; i < candidates.length; i++) {
       var probe = await signedProbe(candidates[i]);
       if (probe.ok) {
+        _pendingRotation = { from: runtime.apiBase };
         runtime.apiBase = candidates[i];
         runtime.configTs = Date.now();
         saveConfig();
@@ -776,16 +781,13 @@
     return { apiBase: runtime.apiBase, frontHost: runtime.frontHost, publishPage: runtime.publishPage };
   }
   var Core = {
-    API_BASE: API_BASE, SALT: SALT, AES_KEY: AES_KEY, AES_IV: AES_IV, NONCE_CHARS: NONCE_CHARS,
-    API_BASES: API_BASES, FRONT_HOSTS: FRONT_HOSTS, DEFAULT_PLATES: DEFAULT_PLATES, CONFIG_KEY: CONFIG_KEY,
+    API_BASE: API_BASE, API_BASES: API_BASES, FRONT_HOSTS: FRONT_HOSTS,
+    DEFAULT_PLATES: DEFAULT_PLATES, CONFIG_KEY: CONFIG_KEY,
     platesFromTabs: platesFromTabs, parseDetailRoute: parseDetailRoute,
-    pickVideoLine: pickVideoLine, rewriteMediaUrl: rewriteMediaUrl,
-    highestLevelIndex: highestLevelIndex, levelQuality: levelQuality,
-    md5: md5, nonce16: nonce16, newGuid: newGuid, getGuid: getGuid, deviceType: deviceType,
-    hostHeader: hostHeader, signParams: signParams, aesDecryptB64: aesDecryptB64,
-    apiGet: apiGet, apiPost: apiPost, ensureLogin: ensureLogin,
-    bootstrap: bootstrap, rotateApiBase: rotateApiBase, rotateFrontHost: rotateFrontHost, getConfig: getConfig,
-    aesCryptoJsDecrypt: aesCryptoJsDecrypt
+    videoLines: videoLines, highestLevelIndex: highestLevelIndex,
+    md5: md5, getGuid: getGuid, aesDecryptB64: aesDecryptB64, aesCryptoJsDecrypt: aesCryptoJsDecrypt,
+    apiGet: apiGet, ensureLogin: ensureLogin,
+    bootstrap: bootstrap, rotateApiBase: rotateApiBase, rotateFrontHost: rotateFrontHost, getConfig: getConfig
   };
   global.Core = Core;
   if (typeof module !== 'undefined' && module.exports) module.exports = Core;

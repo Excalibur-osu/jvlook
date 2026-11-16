@@ -28,7 +28,8 @@ test('menus expose only the configured sections and drop unknown paths', () => {
     { plateId: 7, plateName: '动漫', platePath: '/plate4' },
     { plateId: 99, plateName: '未支持分区', platePath: '/other' },
     { plateId: null, plateName: '无效', platePath: '/plate1' },
-    { plateId: 8, plateName: '短剧合集', platePath: '/plate5' }
+    { plateId: 8, plateName: '短剧合集', platePath: '/plate5' },
+    { plateId: 19, plateName: '成人天堂', platePath: '/plate6' }
   ] }] });
   assert.deepEqual(plates.map(p => p.path), ['/plate7', '/plate1']);
   assert.equal(plates[0].id, 23);
@@ -40,33 +41,19 @@ test('menus expose only the configured sections and drop unknown paths', () => {
     { plateId: 10, platePath: '/plate1' },
     { plateId: 15, platePath: '/dynamic1' }
   ] }), []);
-  // Upstream also serves AV/动漫/短剧合集, but they are intentionally hidden.
-  assert.deepEqual(Core.DEFAULT_PLATES.map(p => p.path), ['/plate7', '/plate6', '/plate1', '/plate2']);
-  assert.deepEqual(Core.DEFAULT_PLATES.map(p => p.id), [22, 19, 4, 5]);
+  // Upstream also serves 成人天堂/AV/动漫/短剧合集, but they are intentionally hidden.
+  assert.deepEqual(Core.DEFAULT_PLATES.map(p => p.path), ['/plate7', '/plate1', '/plate2']);
+  assert.deepEqual(Core.DEFAULT_PLATES.map(p => p.id), [22, 4, 5]);
 });
 
-test('playback uses exactly one line, best quality first', () => {
-  assert.deepEqual(Core.pickVideoLine({ videoUrlOne: ' one ', videoUrlTwo: ' two ', videoUrlThree: ' three ' }),
-    { url: 'three', name: '高清线路', field: 'videoUrlThree' });
-  assert.deepEqual(Core.pickVideoLine({ videoUrlOne: 'one', videoUrlTwo: 'two', videoUrlThree: '' }),
-    { url: 'two', name: '优化线路', field: 'videoUrlTwo' });
-  assert.deepEqual(Core.pickVideoLine({ videoUrlOne: 'one', videoUrlTwo: null, videoUrlThree: '  ' }),
-    { url: 'one', name: '线路1', field: 'videoUrlOne' });
-  assert.equal(Core.pickVideoLine({ videoUrlOne: '', videoUrlTwo: '', videoUrlThree: null }), null);
-  assert.equal(Core.pickVideoLine(null), null);
-});
-
-test('known-dead anime detail host is rewritten to the live list host', () => {
-  assert.equal(Core.rewriteMediaUrl('https://st2dc.ybxzk33o1.top/dm/a.mp4?secure=1'),
-    'https://v.hersav.me/dm/a.mp4?secure=1');
-  assert.equal(Core.rewriteMediaUrl('https://ST2DC.ybxzk33o1.top/images/dm/a.jpg'),
-    'https://v.hersav.me/images/dm/a.jpg');
-  assert.equal(Core.rewriteMediaUrl('https://v.hersav.me/dm/a.mp4'), 'https://v.hersav.me/dm/a.mp4');
-  assert.equal(Core.rewriteMediaUrl('https://4wxxd.ybxzk33o1.top/amplify_video/a.mp4'), 'https://4wxxd.ybxzk33o1.top/amplify_video/a.mp4');
-  assert.equal(Core.rewriteMediaUrl('https://st2dc.ybxzk33o1.top/av/a.mp4'), 'https://st2dc.ybxzk33o1.top/av/a.mp4');
-  assert.equal(Core.rewriteMediaUrl(null), null);
-  assert.equal(Core.pickVideoLine({ videoUrlOne: 'https://st2dc.ybxzk33o1.top/dm/a.mp4' }).url,
-    'https://v.hersav.me/dm/a.mp4');
+test('playback tries sources from the highest quality down', () => {
+  assert.deepEqual(Core.videoLines({ videoUrlOne: ' one ', videoUrlTwo: ' two ', videoUrlThree: ' three ' }),
+    ['three', 'two', 'one']);
+  assert.deepEqual(Core.videoLines({ videoUrlOne: 'one', videoUrlTwo: 'two', videoUrlThree: '' }), ['two', 'one']);
+  assert.deepEqual(Core.videoLines({ videoUrlOne: 'one', videoUrlTwo: null, videoUrlThree: '  ' }), ['one']);
+  assert.deepEqual(Core.videoLines({ videoUrlOne: 'one', videoUrlTwo: 'one', videoUrlThree: '' }), ['one']);
+  assert.deepEqual(Core.videoLines({ videoUrlOne: '', videoUrlTwo: '', videoUrlThree: null }), []);
+  assert.deepEqual(Core.videoLines(null), []);
 });
 
 test('HLS quality lock picks the tallest variant', () => {
@@ -75,14 +62,10 @@ test('HLS quality lock picks the tallest variant', () => {
   assert.equal(Core.highestLevelIndex([{ width: 1080, height: 1920, bitrate: 2 }, { width: 1920, height: 1080, bitrate: 5 }]), 1);
   assert.equal(Core.highestLevelIndex([]), -1);
   assert.equal(Core.highestLevelIndex(null), -1);
-  assert.equal(Core.levelQuality({ width: 1920, height: 1080 }), '1080p');
-  assert.equal(Core.levelQuality({ width: 1080, height: 1920 }), '1080p');
-  assert.equal(Core.levelQuality({ height: 720 }), '720p');
-  assert.equal(Core.levelQuality(null), '');
 });
 
 test('detail routes preserve opaque and large source video IDs', () => {
-  for (const [plate, video] of [['4', '6487809'], ['22', 'QGFsekHG-j_z-hEkwg8J6'], ['19', '1979561089231919255']]) {
+  for (const [plate, video] of [['4', '6487809'], ['22', 'QGFsekHG-j_z-hEkwg8J6'], ['5', '1979561089231919255']]) {
     assert.deepEqual(Core.parseDetailRoute('#/detail?videoId=' + video + '&plateId=' + plate), { plateId: plate, videoId: video });
   }
   for (const hash of ['', '#/detail?plateId=22', '#/detail?plateId=x&videoId=test', '#/detail?plateId=22&videoId=%3Cscript%3E']) {
@@ -149,7 +132,7 @@ test('server failure retries the same query against a healthy backup', async () 
     if (url.startsWith(Core.API_BASE)) return new Response('', { status: 503 });
     return reply(1, url.includes('getNewTabList') ? {} : { videoList: [{ videoId: '1' }] });
   });
-  const result = await core.apiGet('sp/getSearchList', { plateId: 19, searchName: '旅行 & test', page: 2 });
+  const result = await core.apiGet('sp/getSearchList', { plateId: 5, searchName: '旅行 & test', page: 2 });
   assert.equal(result.videoList[0].videoId, '1');
   assert.equal(calls.filter(url => url.startsWith(Core.API_BASE)).length, 3);
   const last = new URL(calls.at(-1));
@@ -211,3 +194,46 @@ test('legacy config with a redirect-only front host is discarded', async () => {
   const saved = JSON.parse(storage.get(Core.CONFIG_KEY));
   assert.equal(saved.frontHost, 'jvlook.com');
 });
+
+test('placeholder tenant cannot redefine the publication page', async () => {
+  // Flat placeholder tenants answer rv 1 and point 防走丢 at an unrelated site.
+  const core = isolatedCore(async (url) => {
+    if (url.includes('getNewTabList')) {
+      return reply(1, {
+        plateList: [{ plateId: 10, platePath: '/plate1' }, { plateId: 11, platePath: '/plate2' }],
+        publishPage: [{ publishName: '防走丢', publishUrl: 'https://www.baidu.com/' }]
+      });
+    }
+    return reply(1, {});
+  });
+  await core.rotateApiBase();
+  assert.equal(core.getConfig().publishPage, 'https://jvlook.top/');
+});
+
+test('verified tenant may redefine the publication page', async () => {
+  const core = isolatedCore(async (url) => {
+    if (url.includes('getNewTabList')) {
+      return reply(1, {
+        plateList: [{ plateVOList: [{ plateId: 22, plateName: '成人视频', platePath: '/plate7' }] }],
+        publishPage: [{ publishName: '防走丢', publishUrl: 'https://new.example.org' }]
+      });
+    }
+    return reply(1, {});
+  });
+  await core.rotateApiBase();
+  assert.equal(core.getConfig().publishPage, 'https://new.example.org/');
+});
+
+test('endpoint-level failure keeps the preferred primary API', async () => {
+  // A 500 that hits only one endpoint also fails on the backup; rotating there
+  // and staying would pin every later request to the secondary host for 24h.
+  const core = isolatedCore(async (url) => {
+    if (url.includes('getNewTabList')) {
+      return reply(1, { plateList: [{ plateVOList: [{ plateId: 22, plateName: '成人视频', platePath: '/plate7' }] }] });
+    }
+    return new Response('', { status: 500 });
+  });
+  await assert.rejects(core.apiGet('sp/getLabelVideoList', { plateId: 4 }), /HTTP 500/);
+  assert.equal(core.getConfig().apiBase, Core.API_BASE);
+});
+

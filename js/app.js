@@ -16,12 +16,18 @@
     loading: false,
     failCount: 0,
     detail: null,
-    line: null,
+    lines: [],
+    lineIndex: 0,
     playing: false
   };
   var hlsInstance = null;
   var detailRevision = 0;
   var playbackRevision = 0;
+  var attemptRevision = 0;
+  var stallTimer = null;
+  // A stalled source never reports an error, so a source that has not produced
+  // playable data in this window is treated as failed and skipped.
+  var STALL_MS = 12000;
   var hlsPromise = null;
   var videoEl = document.getElementById('player');
   var sentinel = document.getElementById('loadMoreSentinel');
@@ -33,6 +39,16 @@
   }
   function show(id) { document.getElementById(id).classList.remove('hidden'); }
   function hide(id) { document.getElementById(id).classList.add('hidden'); }
+  // The API answers some section endpoints with a bare IIS 500 page; showing
+  // "HTTP 500" alone reads like a client bug, so name the source of the fault.
+  function errorText(e) {
+    var message = (e && e.message) || '未知错误';
+    var status = /^HTTP (\d+)$/.exec(message);
+    if (!status) return message;
+    return Number(status[1]) >= 500
+      ? '接口暂时不可用（HTTP ' + status[1] + '）'
+      : '请求失败（HTTP ' + status[1] + '）';
+  }
   function toast(msg) {
     var t = document.getElementById('toast');
     t.textContent = msg;
@@ -44,26 +60,14 @@
     document.getElementById('loading').classList.toggle('hidden', !on);
     document.getElementById('loadingText').textContent = text || '加载中…';
   }
-  function hideLineBadge() {
-    var badge = document.getElementById('lineBadge');
-    if (!badge) return;
-    badge.classList.add('hidden');
-    badge.textContent = '';
-  }
-  function setLineBadge(name, quality) {
-    var badge = document.getElementById('lineBadge');
-    if (!badge || !name) { hideLineBadge(); return; }
-    badge.textContent = name + (quality ? ' · ' + quality : '');
-    badge.classList.remove('hidden');
-  }
   function showPlayerHint(message) {
     var hint = document.getElementById('playerHint');
     hint.textContent = message;
     hint.classList.remove('hidden');
   }
   var HLS_CDNS = [
-    'https://cdn.jsdelivr.net/npm/hls.js@1.7.3/dist/hls.min.js',
-    'https://unpkg.com/hls.js@1.7.3/dist/hls.min.js'
+    'https://cdn.jsdelivr.net/npm/hls.js@1.7.4/dist/hls.min.js',
+    'https://unpkg.com/hls.js@1.7.4/dist/hls.min.js'
   ];
   function loadScript(src) {
     return new Promise(function (resolve) {
@@ -98,7 +102,7 @@
   }
   function cardHtml(v) {
     return '<div class="card" role="button" tabindex="0" data-plate="' + esc(v.plateId) + '" data-video="' + esc(v.videoId) + '">' +
-      '<div class="thumb"><img loading="lazy" src="' + esc(Core.rewriteMediaUrl(v.videoCover || '')) + '" alt="" onerror="this.parentNode.classList.add(&quot;noimg&quot;);this.style.display=&quot;none&quot;">' +
+      '<div class="thumb"><img loading="lazy" src="' + esc(v.videoCover || '') + '" alt="" onerror="this.style.display=&quot;none&quot;">' +
       (v.duration ? '<span class="dur">' + esc(fmtDur(v.duration)) + '</span>' : '') + '</div>' +
       '<div class="info"><div class="t">' + esc(v.videoTitle) + '</div>' +
       '<div class="u"><span class="u-name">' + esc(v.nickName || '') + '</span></div></div></div>';
@@ -131,6 +135,18 @@
       if (labelPending[plateId] === promise) labelPending[plateId] = null;
     });
     return promise;
+  }
+  // A section's dropdown needs its category list, which is otherwise only
+  // fetched for the active section. Load the rest in the background so every
+  // section shows its menu on the first visit instead of only after being
+  // opened once.
+  function prefetchLabels() {
+    PLATES.forEach(function (p) {
+      if (labelCache[p.id] || labelPending[p.id]) return;
+      loadPlateLabels(p.id).then(function () {
+        if (menuPlateId == null) renderTabs();
+      }, function () {});
+    });
   }
   function currentLabel(plateId) {
     var labels = labelsFor(plateId);
@@ -419,7 +435,7 @@
     } catch (e) {
       if (revision !== state.revision) return;
       state.failCount += 1;
-      document.getElementById('listStatus').textContent = '加载失败：' + e.message;
+      document.getElementById('listStatus').textContent = '加载失败：' + errorText(e);
       show('retryList');
     } finally {
       if (revision === state.revision) state.loading = false;
@@ -514,53 +530,79 @@
     if (p === undefined) return;
     p.catch(function () {
       if (revision !== playbackRevision) return;
-      if (v.error) { failPlayback('播放失败'); return; }
+      if (v.error) return;
       v.muted = true;
       var q = v.play();
       if (q !== undefined) {
         q.catch(function () {
-          if (revision === playbackRevision) failPlayback('播放失败');
+          if (revision === playbackRevision) tryNextLine();
         });
       }
       toast('自动播放被浏览器限制，已静音播放；点播放器可开启声音');
     });
   }
-  function destroyHls() {
-    playbackRevision += 1;
-    state.playing = false;
+  function clearStallTimer() {
+    if (stallTimer) { clearTimeout(stallTimer); stallTimer = null; }
+  }
+  function armStallTimer(revision) {
+    clearStallTimer();
+    var lastLine = state.lineIndex + 1 >= state.lines.length;
+    stallTimer = setTimeout(function () {
+      stallTimer = null;
+      if (revision !== playbackRevision || !state.playing) return;
+      if (videoEl.readyState >= 2) return;
+      tryNextLine();
+    }, lastLine ? STALL_MS * 2 : STALL_MS);
+  }
+  function resetPlayer() {
+    clearStallTimer();
     if (hlsInstance) { try { hlsInstance.destroy(); } catch (e) {} hlsInstance = null; }
+    state.playing = false;
     videoEl.pause();
     videoEl.muted = false;
     videoEl.removeAttribute('src');
     videoEl.load();
-    hideLineBadge();
   }
-  // A single line is chosen when the detail opens. It is never replaced by a
-  // fallback: a failure shows the hint instead of silently changing sources.
-  function failPlayback(message) {
+  function destroyHls() {
+    playbackRevision += 1;
+    attemptRevision = 0;
+    resetPlayer();
+  }
+  // Reported only once every source has failed.
+  function failPlayback() {
     if (!state.playing) return;
     if (document.getElementById('detailView').classList.contains('hidden')) return;
     destroyHls();
-    showPlayerHint(message + '。线路已固定，不会自动切换。');
+    showPlayerHint('播放失败');
   }
-  async function playFixed() {
-    var line = state.line;
-    if (!line) return;
-    hide('playerHint');
-    destroyHls();
-    state.playing = true;
+  function tryNextLine() {
+    if (!state.playing) return;
+    playLine(state.lineIndex + 1);
+  }
+  // Sources are tried from the best quality down; a failed source advances to
+  // the next one, and the plain failure hint is shown only when none is left.
+  async function playLine(index) {
+    var lines = state.lines;
+    if (!lines.length) return;
+    if (index >= lines.length) { failPlayback(); return; }
+    playbackRevision += 1;
     var revision = playbackRevision;
-    var url = line.url;
-    videoEl.poster = Core.rewriteMediaUrl((state.detail && state.detail.videoCover) || '');
-    setLineBadge(line.name, '');
+    attemptRevision = revision;
+    resetPlayer();
+    hide('playerHint');
+    state.playing = true;
+    state.lineIndex = index;
+    armStallTimer(revision);
+    var url = lines[index];
+    videoEl.poster = (state.detail && state.detail.videoCover) || '';
     if (!/\.m3u8/i.test(url)) {
       videoEl.src = url;
       autoplay(videoEl);
       return;
     }
     // canPlayType('application/vnd.apple.mpegurl') answers "maybe" in current
-    // Chrome even though it cannot demux HLS, so it cannot gate hls.js. Always
-    // try hls.js first and keep native HLS for Safari, where MSE is unavailable.
+    // Chrome even though it cannot demux HLS, so it cannot gate hls.js. Try
+    // hls.js first and keep native HLS for Safari, where MSE is unavailable.
     var nativeHls = !!videoEl.canPlayType('application/vnd.apple.mpegurl');
     if (!window.Hls) await ensureHls();
     if (revision !== playbackRevision) return;
@@ -576,16 +618,13 @@
       h.on(window.Hls.Events.MANIFEST_PARSED, function () {
         if (revision !== playbackRevision) return;
         var best = Core.highestLevelIndex(h.levels);
-        if (best >= 0) {
-          h.currentLevel = best;
-          setLineBadge(line.name, Core.levelQuality(h.levels[best]));
-        }
+        if (best >= 0) h.currentLevel = best;
         h.startLoad();
         autoplay(videoEl);
       });
       h.on(window.Hls.Events.ERROR, function (evt, data) {
         if (revision !== playbackRevision || !data.fatal) return;
-        failPlayback('HLS 播放失败' + (data.details ? '（' + data.details + '）' : ''));
+        tryNextLine();
       });
       hlsInstance = h;
       h.attachMedia(videoEl);
@@ -597,7 +636,8 @@
       autoplay(videoEl);
       return;
     }
-    failPlayback('HLS 组件加载失败');
+    // Neither hls.js nor native HLS can play this source: use the next one.
+    tryNextLine();
   }
   async function openDetail(plateId, videoId) {
     var revision = ++detailRevision;
@@ -606,21 +646,21 @@
     document.body.classList.add('noScroll');
     destroyHls();
     state.detail = null;
-    state.line = null;
+    state.lines = [];
+    state.lineIndex = 0;
     try {
       var data = await Core.apiGet('sp/getVideoDetail', { plateId: plateId, videoId: videoId });
       if (revision !== detailRevision) return;
       var vd = data.videoDetail;
       if (!vd) throw new Error('视频详情为空');
       state.detail = vd;
-      state.line = Core.pickVideoLine(vd);
+      state.lines = Core.videoLines(vd);
       document.title = (vd.videoTitle || '播放') + ' · jvlook';
-      if (state.line) {
-        playFixed();
-      } else toast('该视频没有可用线路');
+      if (state.lines.length) playLine(0);
+      else toast('暂无播放地址');
     } catch (e) {
       if (revision !== detailRevision) return;
-      toast('获取视频失败：' + e.message);
+      toast('获取视频失败：' + errorText(e));
       backToList();
     }
   }
@@ -723,11 +763,13 @@
     if (!state.keyword && state.labelId == null) loadLabels();
     else loadVideos(false);
   });
-  videoEl.addEventListener('error', function () { failPlayback('视频加载失败'); });
-  videoEl.addEventListener('loadedmetadata', function () {
-    if (!state.line) return;
-    setLineBadge(state.line.name, Core.levelQuality({ width: videoEl.videoWidth, height: videoEl.videoHeight }));
+  videoEl.addEventListener('error', function () {
+    if (attemptRevision !== playbackRevision) return;
+    clearStallTimer();
+    tryNextLine();
   });
+  videoEl.addEventListener('loadeddata', clearStallTimer);
+  videoEl.addEventListener('canplay', clearStallTimer);
   document.getElementById('grid').addEventListener('click', openCard);
   document.getElementById('grid').addEventListener('keydown', function (e) {
     if (e.key !== 'Enter' && e.key !== ' ') return;
@@ -771,6 +813,7 @@
     if (!detail) clearDetailHash();
     setLoading(false);
     loadLabels();
+    prefetchLabels();
     if (detail) openDetail(detail.plateId, detail.videoId);
   }
   init();
