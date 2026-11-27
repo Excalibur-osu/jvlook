@@ -39,8 +39,8 @@
   }
   function show(id) { document.getElementById(id).classList.remove('hidden'); }
   function hide(id) { document.getElementById(id).classList.add('hidden'); }
-  // The API answers some section endpoints with a bare IIS 500 page; showing
-  // "HTTP 500" alone reads like a client bug, so name the source of the fault.
+  // A bare IIS 500 page reads like a client bug, so name the source of the
+  // fault instead of showing only the status code.
   function errorText(e) {
     var message = (e && e.message) || '未知错误';
     var status = /^HTTP (\d+)$/.exec(message);

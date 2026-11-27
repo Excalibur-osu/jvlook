@@ -10,14 +10,15 @@
     'https://zdapi.421573.top/zd/'
   ];
   // The `url` header selects the source-site tenant. Only list hosts the API
-  // currently recognizes as the jvlook tenant here; redirect-only mirrors
-  // (zwfb.*, the publish page's "latest" entries) resolve to another CMS
-  // tenant and would silently switch the app to the placeholder 类型1-4 data.
+  // recognizes as the jvlook tenant here; redirect-only mirrors
+  // (mmjvlook.top and the publish page's "latest" entries) resolve to another
+  // CMS tenant and would silently switch the app to the placeholder 类型1-4
+  // data.
   var FRONT_HOSTS = ['jvlook.com', 'ifbbgjob.jvlookdp05.cn'];
-  // The source also serves /plate6 成人天堂, /plate3 AV, /plate4 动漫,
-  // /plate5 短剧合集, /dynamic1 网红专区 and /dynamic2 绅士专区, but this
-  // frontend exposes only the three sections below, in source order;
-  // platesFromTabs drops every other path.
+  // The source also serves /plate6 成人天堂 (19), /plate5 短剧合集 (8),
+  // /dynamic1 网红专区 (9) and /dynamic2 绅士专区 (16), but this frontend
+  // exposes only the three sections below, in source order; platesFromTabs
+  // drops every other path.
   var SUPPORTED_PLATES = [
     { id: 22, name: '成人视频', path: '/plate7' },
     { id: 4, name: '短视频', path: '/plate1' },
@@ -172,9 +173,10 @@
   function defaultPlates() {
     return DEFAULT_PLATES.map(copyPlate);
   }
-  // Only the nested tenant layout supported by this frontend is usable. A flat
-  // group with plateId/platePath belongs to the placeholder tenant served by
-  // redirect-only mirrors; it carries different IDs and different APIs.
+  // Only nested plateVOList entries are real sections. The placeholder tenant
+  // served by redirect-only mirrors mixes flat 类型1-4 groups with one nested
+  // /dynamic2 entry, so a nested group alone does not prove the jvlook tenant;
+  // callers that need that proof also check hasSupportedTenant().
   function tabPlateEntries(data) {
     var out = [];
     var groups = data && Array.isArray(data.plateList) ? data.plateList : [];
@@ -199,13 +201,20 @@
     });
     return plates;
   }
+  // A usable tenant must expose at least one of the sections this frontend
+  // supports. The placeholder tenant answers rv 1 with flat 类型1-4 groups plus
+  // a single nested /dynamic2 group, so tabPlateEntries() alone is not proof.
+  function hasSupportedTenant(data) {
+    if (!data || !Array.isArray(data.plateList)) return false;
+    return platesFromTabs(data).length > 0;
+  }
   function canaryPlates(data) {
     var entries = tabPlateEntries(data).filter(function (p) {
       return /^\/plate\d+$/.test(p.path) && SUPPORTED_PATHS.indexOf(p.path) !== -1;
     });
     var ranked = [];
-    [22, 4, 5].forEach(function (id) {
-      var found = entries.filter(function (p) { return p.id === id; })[0];
+    SUPPORTED_PLATES.forEach(function (supported) {
+      var found = entries.filter(function (p) { return p.id === supported.id; })[0];
       if (found && ranked.indexOf(found) === -1) ranked.push(found);
     });
     entries.forEach(function (p) { if (ranked.indexOf(p) === -1) ranked.push(p); });
@@ -553,10 +562,11 @@
         var j = await resp.json();
         if (j.returnValue !== 1) return { ok: false, rv: j.returnValue };
         var data = await parseReturn(j);
-        // Only a nested tenant may redefine the publication page. The flat
-        // placeholder tenant also answers rv 1, but its 防走丢 entry points at
-        // an unrelated site, which would then be loaded as js/aes.js.
-        if (tabPlateEntries(data).length) {
+        // Only a tenant with a supported section may redefine the publication
+        // page. The placeholder tenant also answers rv 1 and nests one /dynamic2
+        // group, but its 防走丢 entry points at an unrelated site, which would
+        // then be loaded as js/aes.js.
+        if (hasSupportedTenant(data)) {
           var pages = (data && data.publishPage) || [];
           for (var i = 0; i < pages.length; i++) {
             if (pages[i] && pages[i].publishName && pages[i].publishUrl && pages[i].publishName.indexOf('防走丢') !== -1) {
@@ -668,10 +678,9 @@
     return parseReturn(j);
   }
   async function verifyFrontHost(host) {
-    // A usable host must serve the nested tenant menu and at least one section
-    // with real videos. Redirect-only mirrors now answer the old plate-4 probe
-    // with rv 1 plus an empty videoList (previously rv 3), so accepting any
-    // array here would switch the whole app to a tenant that has no content.
+    // A usable host must expose a supported section with real videos. The
+    // placeholder tenant answers rv 1 with an empty videoList, so accepting
+    // any array here would switch the whole app to a tenant with no content.
     try {
       var tabs = await verifiedJson('sp/getNewTabList', host);
       var canaries = canaryPlates(tabs);

@@ -36,12 +36,15 @@ test('menus expose only the configured sections and drop unknown paths', () => {
   assert.equal(plates[0].name, '更新名称');
   assert.deepEqual(Core.platesFromTabs(null), Core.DEFAULT_PLATES);
   assert.deepEqual(Core.platesFromTabs({ plateList: {} }), Core.DEFAULT_PLATES);
-  // Redirect-only hosts answer getNewTabList with a flat placeholder layout.
+  // Redirect-only hosts answer getNewTabList with flat 类型1-4 groups plus one
+  // nested /dynamic2 group; without a supported section there is no usable tenant.
   assert.deepEqual(Core.platesFromTabs({ plateList: [
     { plateId: 10, platePath: '/plate1' },
-    { plateId: 15, platePath: '/dynamic1' }
+    { plateId: 15, platePath: '/dynamic1' },
+    { plateVOList: [{ plateId: 17, plateName: '绅士专区', platePath: '/dynamic2' }] }
   ] }), []);
-  // Upstream also serves 成人天堂/AV/动漫/短剧合集, but they are intentionally hidden.
+  // Upstream also serves 成人天堂 (19), 短剧合集 (8), 网红专区 (9) and 绅士专区 (16),
+  // but they are intentionally hidden.
   assert.deepEqual(Core.DEFAULT_PLATES.map(p => p.path), ['/plate7', '/plate1', '/plate2']);
   assert.deepEqual(Core.DEFAULT_PLATES.map(p => p.id), [22, 4, 5]);
 });
@@ -196,11 +199,16 @@ test('legacy config with a redirect-only front host is discarded', async () => {
 });
 
 test('placeholder tenant cannot redefine the publication page', async () => {
-  // Flat placeholder tenants answer rv 1 and point 防走丢 at an unrelated site.
+  // The placeholder tenant answers rv 1 with flat 类型1-4 groups plus one
+  // nested /dynamic2 group, and points 防走丢 at an unrelated site.
   const core = isolatedCore(async (url) => {
     if (url.includes('getNewTabList')) {
       return reply(1, {
-        plateList: [{ plateId: 10, platePath: '/plate1' }, { plateId: 11, platePath: '/plate2' }],
+        plateList: [
+          { plateId: 10, platePath: '/plate1' },
+          { plateId: 11, platePath: '/plate2' },
+          { plateVOList: [{ plateId: 17, plateName: '绅士专区', platePath: '/dynamic2' }] }
+        ],
         publishPage: [{ publishName: '防走丢', publishUrl: 'https://www.baidu.com/' }]
       });
     }
