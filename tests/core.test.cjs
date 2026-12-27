@@ -29,6 +29,7 @@ test('menus expose only the configured sections and drop unknown paths', () => {
     { plateId: 99, plateName: '未支持分区', platePath: '/other' },
     { plateId: null, plateName: '无效', platePath: '/plate1' },
     { plateId: 8, plateName: '短剧合集', platePath: '/plate5' },
+    { plateId: 23, plateName: 'AI剧情', platePath: '/plate8' },
     { plateId: 19, plateName: '成人天堂', platePath: '/plate6' }
   ] }] });
   assert.deepEqual(plates.map(p => p.path), ['/plate7', '/plate1']);
@@ -43,7 +44,7 @@ test('menus expose only the configured sections and drop unknown paths', () => {
     { plateId: 15, platePath: '/dynamic1' },
     { plateVOList: [{ plateId: 17, plateName: '绅士专区', platePath: '/dynamic2' }] }
   ] }), []);
-  // Upstream also serves 成人天堂 (19), 短剧合集 (8), 网红专区 (9) and 绅士专区 (16),
+  // Upstream also serves AI剧情 (23), 成人天堂 (19), 短剧合集 (8), 网红专区 (9) and 绅士专区 (16),
   // but they are intentionally hidden.
   assert.deepEqual(Core.DEFAULT_PLATES.map(p => p.path), ['/plate7', '/plate1', '/plate2']);
   assert.deepEqual(Core.DEFAULT_PLATES.map(p => p.id), [22, 4, 5]);
@@ -57,6 +58,21 @@ test('playback tries sources from the highest quality down', () => {
   assert.deepEqual(Core.videoLines({ videoUrlOne: 'one', videoUrlTwo: 'one', videoUrlThree: '' }), ['one']);
   assert.deepEqual(Core.videoLines({ videoUrlOne: '', videoUrlTwo: '', videoUrlThree: null }), []);
   assert.deepEqual(Core.videoLines(null), []);
+});
+
+test('playback URLs decode HTML entities exactly once', () => {
+  assert.deepEqual(Core.videoLines({
+    videoUrlThree: '',
+    videoUrlTwo: ' https://cache.example/pl/a.m3u8?tag=29&amp;tp=1 ',
+    videoUrlOne: 'https://video.twimg.com/pl/a.m3u8?tag=29&amp;tp=1'
+  }), ['https://cache.example/pl/a.m3u8?tag=29&tp=1', 'https://video.twimg.com/pl/a.m3u8?tag=29&tp=1']);
+  // Double-escaped input is decoded only one level, matching the wire format.
+  assert.deepEqual(Core.videoLines({ videoUrlOne: 'https://x.example/?q=1&amp;amp;r=2' }), ['https://x.example/?q=1&amp;r=2']);
+  // Numeric entities resolve to the same URL and collapse as duplicates.
+  assert.deepEqual(Core.videoLines({
+    videoUrlOne: 'https://x.example/?q=1&#38;r=2',
+    videoUrlTwo: 'https://x.example/?q=1&r=2'
+  }), ['https://x.example/?q=1&r=2']);
 });
 
 test('HLS quality lock picks the tallest variant', () => {
@@ -151,7 +167,8 @@ test('rejected host recovery is bounded even if the target keeps rejecting', asy
     return reply(3);
   });
   await assert.rejects(core.apiGet('sp/getSearchList', {}), /3/);
-  assert.equal(probes, 1);
+  // One probe per alternate candidate, never an open-ended retry loop.
+  assert.equal(probes, Core.FRONT_HOSTS.length - 1);
 });
 
 test('host recovery rejects placeholder tenants and empty probe sections', async () => {
@@ -244,4 +261,3 @@ test('endpoint-level failure keeps the preferred primary API', async () => {
   await assert.rejects(core.apiGet('sp/getLabelVideoList', { plateId: 4 }), /HTTP 500/);
   assert.equal(core.getConfig().apiBase, Core.API_BASE);
 });
-

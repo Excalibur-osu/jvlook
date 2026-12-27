@@ -42,8 +42,11 @@ async function fetchText(url, ms) {
     check(plate.name + ' 列表非空', videos.length > 0, videos.length + ' 条');
     if (!videos.length) continue;
 
-    check(plate.name + ' 首条有播放地址', Core.videoLines(videos[0]).length > 0,
-      Core.videoLines(videos[0]).length + ' 路');
+    const firstLines = Core.videoLines(videos[0]);
+    check(plate.name + ' 首条有播放地址', firstLines.length > 0, firstLines.length + ' 路');
+    check(plate.name + ' 播放地址无 HTML 实体残留',
+      firstLines.length > 0 && firstLines.every(u => /^https?:\/\//.test(u) && !/&(?:amp|lt|gt|quot|apos|#\d+|#x[0-9a-f]+);/i.test(u)),
+      '已解码后再交给播放器');
     if (!sample) { sample = videos[0]; samplePlate = plate; }
   }
 

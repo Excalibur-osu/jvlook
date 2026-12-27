@@ -66,8 +66,8 @@
     hint.classList.remove('hidden');
   }
   var HLS_CDNS = [
-    'https://cdn.jsdelivr.net/npm/hls.js@1.7.4/dist/hls.min.js',
-    'https://unpkg.com/hls.js@1.7.4/dist/hls.min.js'
+    'https://cdn.jsdelivr.net/npm/hls.js@1.7.5/dist/hls.min.js',
+    'https://unpkg.com/hls.js@1.7.5/dist/hls.min.js'
   ];
   function loadScript(src) {
     return new Promise(function (resolve) {

@@ -14,9 +14,9 @@
   // (mmjvlook.top and the publish page's "latest" entries) resolve to another
   // CMS tenant and would silently switch the app to the placeholder 类型1-4
   // data.
-  var FRONT_HOSTS = ['jvlook.com', 'ifbbgjob.jvlookdp05.cn'];
-  // The source also serves /plate6 成人天堂 (19), /plate5 短剧合集 (8),
-  // /dynamic1 网红专区 (9) and /dynamic2 绅士专区 (16), but this frontend
+  var FRONT_HOSTS = ['jvlook.com', 'ifbbgjob.jvlookdp05.cn', 'wgoqlthj.jvlooked06.cn'];
+  // The source also serves /plate8 AI剧情 (23), /plate6 成人天堂 (19), /plate5
+  // 短剧合集 (8), /dynamic1 网红专区 (9) and /dynamic2 绅士专区 (16), but this frontend
   // exposes only the three sections below, in source order; platesFromTabs
   // drops every other path.
   var SUPPORTED_PLATES = [
@@ -223,12 +223,30 @@
   // Playback starts with the highest-quality source and falls back down the
   // list: the source's 高清 MP4, then the station-cached HLS, then the global
   // HLS. Identical URLs are collapsed so a fallback never retries the same one.
+  // Upstream HTML-escapes query separators in some adult playback URLs
+  // (`...m3u8?tag=29&amp;tp=1`); a raw &amp; makes the cache answer 404, so
+  // decode entities once before handing URLs to the player.
+  function decodeUrlEntities(value) {
+    return String(value).replace(/&(#x[0-9a-f]+|#\d+|amp|lt|gt|quot|apos);/gi, function (m, e) {
+      var k = e.toLowerCase();
+      if (k === 'amp') return '&';
+      if (k === 'lt') return '<';
+      if (k === 'gt') return '>';
+      if (k === 'quot') return '"';
+      if (k === 'apos') return "'";
+      if (k.charAt(0) === '#') {
+        var n = k.charAt(1) === 'x' ? parseInt(k.slice(2), 16) : parseInt(k.slice(1), 10);
+        if (n > 0 && n <= 0x10ffff) { try { return String.fromCodePoint(n); } catch (err) {} }
+      }
+      return m;
+    });
+  }
   function videoLines(vd) {
     if (!vd) return [];
     var fields = ['videoUrlThree', 'videoUrlTwo', 'videoUrlOne'];
     var lines = [];
     for (var i = 0; i < fields.length; i++) {
-      var url = typeof vd[fields[i]] === 'string' ? vd[fields[i]].trim() : '';
+      var url = typeof vd[fields[i]] === 'string' ? decodeUrlEntities(vd[fields[i]].trim()) : '';
       if (url && lines.indexOf(url) === -1) lines.push(url);
     }
     return lines;
